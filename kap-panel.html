@@ -24,7 +24,7 @@
   .sub{color:var(--muted); font-size:13px; margin-bottom:24px; line-height:1.5;}
   label{display:block; font-size:13px; font-weight:700; color:var(--muted); margin-bottom:6px; letter-spacing:.02em;}
   .field{margin-bottom:18px;}
-  input[type=text], input[type=number], input[type=password], input[type=email], textarea{
+  input[type=text], input[type=date], input[type=number], input[type=password], input[type=email], textarea{
     width:100%; padding:11px 13px; border-radius:12px; background:var(--panel);
     border:1px solid var(--stroke); color:var(--txt); font-size:14px; font-family:inherit; outline:none;
   }
@@ -220,6 +220,47 @@
     <div class="field">
       <input type="text" id="scriptVersion" placeholder="e.g. 7.7.0">
     </div>
+
+    <div class="divider"></div>
+
+    <div class="sec-title">👥 Script users <button class="secondary" id="usersRefreshBtn" style="padding:4px 10px; font-size:12px; margin-left:8px;">↻ Refresh</button></div>
+    <div class="sub" style="margin-bottom:12px;">Kaun kaun script chala raha hai: naam, kitni baar, pehli/aakhri baar, version. Sirf tum (login ke baad) dekh sakte ho. ⚠️ wali entries woh hain jo decrypt nahi hui (galat/forged data).</div>
+    <div id="usersList"></div>
+
+    <div class="divider"></div>
+
+    <div class="sec-title">🎉 Holidays / leave dates (2027 etc.)</div>
+    <div class="sub" style="margin-bottom:12px;">Yahan add ki hui dates par WFH nahi count hoti (list me skip) aur us din dashboard "🎉 Holiday" dikhata hai. 2026 ki purani list script me pehle se hai.</div>
+    <div class="field">
+      <div class="row">
+        <div style="flex:1;"><label>Date</label><input type="date" id="holDate"></div>
+        <div style="flex:2;"><label>Name</label><input type="text" id="holName" maxlength="60" placeholder="e.g. Republic Day"></div>
+      </div>
+    </div>
+    <button class="wide" id="addHolBtn">＋ Add holiday</button>
+    <div class="field" style="margin-top:14px;">
+      <label>Ya bulk paste karo (ek line = ek holiday: <code>2027-01-26 Republic Day</code>)</label>
+      <textarea id="holBulk" placeholder="2027-01-01 New Year&#10;2027-01-26 Republic Day"></textarea>
+    </div>
+    <button class="wide secondary" id="addHolBulkBtn">＋ Add all lines</button>
+    <div id="holList" style="margin-top:14px;"></div>
+
+    <div class="divider"></div>
+
+    <div class="sec-title">💻 WFH date changes</div>
+    <div class="sub" style="margin-bottom:12px;">Normal WFH day ko kisi aur date par shift karna ho (e.g. 23 Dec → 24 Dec) to yahan add karo. Users ko new date + reason dikhega. Save hone par ~30s me live. Delete karte hi original date wapas.</div>
+    <div class="field">
+      <div class="row">
+        <div style="flex:1;"><label>Original WFH date</label><input type="date" id="wfhFrom"></div>
+        <div style="flex:1;"><label>Move to (new date)</label><input type="date" id="wfhTo"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label>Reason (users ko dikhega)</label>
+      <input type="text" id="wfhReason" maxlength="140" placeholder="e.g. Christmas celebration">
+    </div>
+    <button class="wide" id="addWfhBtn">＋ Add WFH date change</button>
+    <div id="wfhList" style="margin-top:14px;"></div>
 
     <div class="divider"></div>
 
@@ -693,8 +734,179 @@ function loadTarget() {
     if (cfg && cfg.latestVersion) {
       document.getElementById('scriptVersion').value = cfg.latestVersion;
     }
+    renderWfhList((cfg && cfg.wfhOverrides) || []);
+    renderHolList((cfg && cfg.holidays) || []);
+    loadUsers();
   });
 }
+
+/* ── Script users (kapUsers/{id} = encrypted {n,first,last,cnt,v}) ── */
+async function loadUsers() {
+  const el = document.getElementById('usersList');
+  el.textContent = 'Loading…';
+  let snap;
+  try { snap = await db.ref('kapUsers').once('value'); }
+  catch (e) { el.textContent = 'Read failed: ' + e.message + ' (Firebase rules me kapUsers add kiya?)'; return; }
+  const all = snap.val() || {};
+  const byName = {}; let bad = 0;
+  Object.keys(all).forEach(id => {
+    const r = decryptFromNetwork(all[id]);
+    if (!r || typeof r.n !== 'string') { bad++; return; }
+    const k = r.n.trim().toLowerCase();
+    const g = byName[k] || (byName[k] = { name: r.n, runs: 0, first: Infinity, last: 0, v: {}, devices: 0 });
+    g.runs += Number(r.cnt) || 0; g.devices++;
+    g.first = Math.min(g.first, Number(r.first) || Infinity);
+    g.last = Math.max(g.last, Number(r.last) || 0);
+    g.v[r.v || '?'] = 1;
+  });
+  const rows = Object.values(byName).sort((a, b) => b.last - a.last);
+  el.innerHTML = '';
+  if (!rows.length && !bad) { el.innerHTML = '<div class="notice-empty">Abhi koi entry nahi</div>'; return; }
+  const f = ms => ms && isFinite(ms) ? new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+  rows.forEach(g => {
+    const row = document.createElement('div');
+    row.className = 'notice-item';
+    row.style.flexWrap = 'wrap';
+    const t = document.createElement('span');
+    t.className = 'notice-txt'; t.style.flexBasis = '100%';
+    t.textContent = '👤 ' + g.name;
+    const d = document.createElement('span');
+    d.className = 'hint'; d.style.margin = '0';
+    d.textContent = g.runs + ' runs · ' + g.devices + ' browser(s) · first ' + f(g.first) + ' · last ' + f(g.last) + ' · v' + Object.keys(g.v).join(', v');
+    row.appendChild(t); row.appendChild(d);
+    el.appendChild(row);
+  });
+  if (bad) {
+    const w = document.createElement('div');
+    w.className = 'notice-item'; w.style.color = 'var(--bad)';
+    w.textContent = '⚠️ ' + bad + ' entry decrypt nahi hui (forged/junk data)';
+    el.appendChild(w);
+  }
+}
+document.getElementById('usersRefreshBtn').addEventListener('click', loadUsers);
+
+/* ── Holidays (stored inside encrypted kapConfig as holidays: [{date,name}]) ── */
+function renderHolList(list) {
+  const el = document.getElementById('holList');
+  list = (list || []).slice().sort((a, b) => a.date < b.date ? -1 : 1);
+  if (!list.length) { el.innerHTML = '<div class="notice-empty">No custom holidays added</div>'; return; }
+  el.innerHTML = '';
+  list.forEach(h => {
+    const row = document.createElement('div');
+    row.className = 'notice-item';
+    const txt = document.createElement('span');
+    txt.className = 'notice-txt';
+    txt.textContent = fmtYmd(h.date) + (h.name ? '  ·  ' + h.name : '');
+    const del = document.createElement('button');
+    del.className = 'danger';
+    del.style.cssText = 'padding:7px 12px; font-size:12px; margin-left:auto;';
+    del.textContent = '🗑 Delete';
+    del.addEventListener('click', async () => {
+      const ok = await askTotp('Enter your 2FA code to delete this holiday.');
+      if (!ok) return;
+      const cfg = await readCfg();
+      cfg.holidays = (cfg.holidays || []).filter(x => x.date !== h.date);
+      cfg.updatedAt = Date.now();
+      await db.ref('kapConfig').set(encryptForNetwork(cfg));
+      renderHolList(cfg.holidays);
+      toast('Holiday removed — live within ~30s');
+    });
+    row.appendChild(txt); row.appendChild(del);
+    el.appendChild(row);
+  });
+}
+async function addHolidays(items) {
+  if (!items.length) { toast('Koi valid date nahi mili'); return; }
+  const ok = await askTotp('Enter your 2FA code to save holidays.');
+  if (!ok) return;
+  const cfg = await readCfg();
+  const map = {};
+  (cfg.holidays || []).forEach(h => { map[h.date] = h; });
+  items.forEach(h => { map[h.date] = h; });
+  cfg.holidays = Object.keys(map).sort().map(k => map[k]);
+  cfg.updatedAt = Date.now();
+  try {
+    await db.ref('kapConfig').set(encryptForNetwork(cfg));
+    renderHolList(cfg.holidays);
+    toast(items.length + ' holiday(s) saved (encrypted) — live within ~30s');
+  } catch (err) { toast('Failed: ' + err.message); }
+}
+document.getElementById('addHolBtn').addEventListener('click', async () => {
+  const date = document.getElementById('holDate').value;
+  if (!date) { toast('Date chuniye'); return; }
+  await addHolidays([{ date, name: document.getElementById('holName').value.trim() }]);
+  document.getElementById('holDate').value = ''; document.getElementById('holName').value = '';
+});
+document.getElementById('addHolBulkBtn').addEventListener('click', async () => {
+  const items = [];
+  document.getElementById('holBulk').value.split('\n').forEach(line => {
+    const m = line.trim().match(/^(\d{4}-\d{2}-\d{2})\s*(.*)$/);
+    if (m) items.push({ date: m[1], name: m[2].trim().slice(0, 60) });
+  });
+  await addHolidays(items);
+  document.getElementById('holBulk').value = '';
+});
+
+/* ── WFH date changes (stored inside the encrypted kapConfig blob as wfhOverrides) ── */
+async function readCfg() {
+  const snap = await db.ref('kapConfig').once('value');
+  return decryptFromNetwork(snap.val()) || {};
+}
+function fmtYmd(s) {
+  const p = s.split('-');
+  return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+function renderWfhList(list) {
+  const el = document.getElementById('wfhList');
+  list = (list || []).slice().sort((a, b) => a.from < b.from ? -1 : 1);
+  if (!list.length) { el.innerHTML = '<div class="notice-empty">No WFH date changes</div>'; return; }
+  el.innerHTML = '';
+  list.forEach(o => {
+    const row = document.createElement('div');
+    row.className = 'notice-item';
+    row.style.flexWrap = 'wrap';
+    const txt = document.createElement('span');
+    txt.className = 'notice-txt';
+    txt.style.flexBasis = '100%';
+    txt.textContent = fmtYmd(o.from) + '  →  ' + fmtYmd(o.to) + (o.reason ? '  ·  ' + o.reason : '');
+    const del = document.createElement('button');
+    del.className = 'danger';
+    del.style.cssText = 'padding:7px 12px; font-size:12px; margin-left:auto;';
+    del.textContent = '🗑 Delete';
+    del.addEventListener('click', async () => {
+      const ok = await askTotp('Enter your 2FA code to delete this WFH date change.');
+      if (!ok) return;
+      const cfg = await readCfg();
+      cfg.wfhOverrides = (cfg.wfhOverrides || []).filter(x => !(x.from === o.from && x.to === o.to));
+      cfg.updatedAt = Date.now();
+      await db.ref('kapConfig').set(encryptForNetwork(cfg));
+      renderWfhList(cfg.wfhOverrides);
+      toast('WFH date change removed — live within ~30s');
+    });
+    row.appendChild(txt); row.appendChild(del);
+    el.appendChild(row);
+  });
+}
+document.getElementById('addWfhBtn').addEventListener('click', async () => {
+  const from = document.getElementById('wfhFrom').value;
+  const to = document.getElementById('wfhTo').value;
+  const reason = document.getElementById('wfhReason').value.trim();
+  if (!from || !to) { toast('Original date aur new date dono chuniye'); return; }
+  if (from === to) { toast('Dono dates same hain'); return; }
+  const ok = await askTotp('Enter your 2FA code to save this WFH date change.');
+  if (!ok) return;
+  const cfg = await readCfg();
+  const list = (cfg.wfhOverrides || []).filter(x => x.from !== from);   // one change per original date
+  list.push({ from, to, reason });
+  cfg.wfhOverrides = list;
+  cfg.updatedAt = Date.now();
+  try {
+    await db.ref('kapConfig').set(encryptForNetwork(cfg));
+    renderWfhList(list);
+    document.getElementById('wfhFrom').value = ''; document.getElementById('wfhTo').value = ''; document.getElementById('wfhReason').value = '';
+    toast('WFH date change saved (encrypted) — live within ~30s');
+  } catch (err) { toast('Failed: ' + err.message); }
+});
 
 document.getElementById('saveTargetBtn').addEventListener('click', async () => {
   const ok = await askTotp('Enter your 2FA code to save the new target.');
@@ -702,7 +914,8 @@ document.getElementById('saveTargetBtn').addEventListener('click', async () => {
   const h = parseInt(document.getElementById('th').value, 10) || 0;
   const m = parseInt(document.getElementById('tm').value, 10) || 0;
   const version = document.getElementById('scriptVersion').value.trim();
-  const payload = { todayTargetMin: h * 60 + m, updatedAt: Date.now() };
+  const existing = await readCfg();
+  const payload = Object.assign({}, existing, { todayTargetMin: h * 60 + m, updatedAt: Date.now() });
   if (version) payload.latestVersion = version;
   const encrypted = encryptForNetwork(payload);
   db.ref('kapConfig').set(encrypted).then(() => {
