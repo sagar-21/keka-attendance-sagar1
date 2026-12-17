@@ -48,6 +48,15 @@
   .emoji-opt{padding:8px 12px; font-size:18px; background:var(--panel-hi); color:var(--txt); border:1px solid var(--stroke); border-radius:10px; cursor:pointer; transition:transform .15s, border-color .15s;}
   .emoji-opt:hover{transform:translateY(-2px);}
   .emoji-opt.active{border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, var(--panel-hi));}
+  .hol-icon-opt{padding:8px 12px; font-size:18px; background:var(--panel-hi); color:var(--txt); border:1px solid var(--stroke); border-radius:10px; cursor:pointer; transition:transform .15s, border-color .15s;}
+  .hol-icon-opt:hover{transform:translateY(-2px);}
+  .hol-icon-opt.active{border-color:var(--accent); background:color-mix(in srgb, var(--accent) 18%, var(--panel-hi));}
+  .hol-color-opt{width:40px; height:34px; padding:0; border-radius:10px; border:2px solid var(--stroke); cursor:pointer; color:#fff; font-size:0; transition:transform .15s, border-color .15s;}
+  .hol-color-opt:hover{transform:translateY(-2px);}
+  .hol-color-opt.active{border-color:var(--accent);}
+  .hol-color-opt[data-color=""]{width:auto; font-size:11px; font-weight:700; color:var(--muted); padding:0 10px;}
+  .hol-swatch{display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:middle;}
+  .hol-icon-prev{width:auto; height:auto; max-width:28px; max-height:28px; object-fit:contain; border-radius:4px; vertical-align:middle; margin-right:6px;}
   .chips{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px;}
   .steps{background:var(--panel); border:1px solid var(--stroke); border-radius:14px; padding:16px 18px; margin-top:14px; font-size:13px; line-height:1.7; color:var(--muted);}
   .steps b{color:var(--txt);}
@@ -237,9 +246,33 @@
         <div style="flex:2;"><label>Name</label><input type="text" id="holName" maxlength="60" placeholder="e.g. Republic Day"></div>
       </div>
     </div>
+    <div class="field">
+      <label>Color (upcoming list me is holiday ka accent color)</label>
+      <div class="chips" id="holColorPicker" style="margin-bottom:4px;">
+        <button type="button" class="hol-color-opt active" data-color="" style="background:transparent; border:1px dashed var(--stroke-hi);">Default</button>
+        <button type="button" class="hol-color-opt" data-color="#ffd166" style="background:#ffd166;">Gold</button>
+        <button type="button" class="hol-color-opt" data-color="#ef476f" style="background:#ef476f;">Red</button>
+        <button type="button" class="hol-color-opt" data-color="#06d6a0" style="background:#06d6a0;">Green</button>
+        <button type="button" class="hol-color-opt" data-color="#118ab2" style="background:#118ab2;">Blue</button>
+        <button type="button" class="hol-color-opt" data-color="#9b5de5" style="background:#9b5de5;">Purple</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Icon (ek limit tak hi bada hoga — image daalo to thoda bada dikhega, usse zyada nahi)</label>
+      <div class="chips" id="holIconPicker" style="margin-bottom:8px;">
+        <button type="button" class="hol-icon-opt active" data-icon="🎉">🎉</button>
+        <button type="button" class="hol-icon-opt" data-icon="🎄">🎄</button>
+        <button type="button" class="hol-icon-opt" data-icon="🪔">🪔</button>
+        <button type="button" class="hol-icon-opt" data-icon="🎊">🎊</button>
+        <button type="button" class="hol-icon-opt" data-icon="🏖️">🏖️</button>
+        <button type="button" class="hol-icon-opt" data-icon="🙏">🙏</button>
+      </div>
+      <input type="text" id="holIconUrl" placeholder="Ya ek chhoti image/logo ka URL paste karo (optional) — max ~28px tak dikhega">
+      <div class="hint">Image URL diya to upar wala emoji ignore ho jaayega. Image thodi badi dikh sakti hai (emoji se bhi bada) lekin ek limit (28px) tak hi, usse zyada nahi badhegi aur list ka layout kharab nahi hoga.</div>
+    </div>
     <button class="wide" id="addHolBtn">＋ Add holiday</button>
     <div class="field" style="margin-top:14px;">
-      <label>Ya bulk paste karo (ek line = ek holiday: <code>2027-01-26 Republic Day</code>)</label>
+      <label>Ya bulk paste karo (ek line = ek holiday, default color/icon ke saath: <code>2027-01-26 Republic Day</code>)</label>
       <textarea id="holBulk" placeholder="2027-01-01 New Year&#10;2027-01-26 Republic Day"></textarea>
     </div>
     <button class="wide secondary" id="addHolBulkBtn">＋ Add all lines</button>
@@ -785,7 +818,25 @@ async function loadUsers() {
 }
 document.getElementById('usersRefreshBtn').addEventListener('click', loadUsers);
 
-/* ── Holidays (stored inside encrypted kapConfig as holidays: [{date,name}]) ── */
+/* ── Holidays (stored inside encrypted kapConfig as holidays: [{date,name,color,icon}]) ── */
+let selectedHolColor = '';
+let selectedHolIcon = '🎉';
+document.querySelectorAll('.hol-color-opt').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.hol-color-opt').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    selectedHolColor = btn.dataset.color || '';
+  });
+});
+document.querySelectorAll('.hol-icon-opt').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.hol-icon-opt').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    selectedHolIcon = btn.dataset.icon;
+    document.getElementById('holIconUrl').value = '';
+  });
+});
+function isHttpUrl(s) { return /^https?:\/\/\S+$/i.test(s || ''); }
 function renderHolList(list) {
   const el = document.getElementById('holList');
   list = (list || []).slice().sort((a, b) => a.date < b.date ? -1 : 1);
@@ -796,7 +847,18 @@ function renderHolList(list) {
     row.className = 'notice-item';
     const txt = document.createElement('span');
     txt.className = 'notice-txt';
-    txt.textContent = fmtYmd(h.date) + (h.name ? '  ·  ' + h.name : '');
+    if (h.icon && isHttpUrl(h.icon)) {
+      const img = document.createElement('img');
+      img.className = 'hol-icon-prev'; img.src = h.icon; img.alt = '';
+      txt.appendChild(img);
+    } else {
+      const sw = document.createElement('span');
+      sw.className = 'hol-swatch';
+      sw.style.background = h.color || 'var(--stroke-hi)';
+      txt.appendChild(sw);
+      if (h.icon) txt.appendChild(document.createTextNode(h.icon + ' '));
+    }
+    txt.appendChild(document.createTextNode(fmtYmd(h.date) + (h.name ? '  ·  ' + h.name : '')));
     const del = document.createElement('button');
     del.className = 'danger';
     del.style.cssText = 'padding:7px 12px; font-size:12px; margin-left:auto;';
@@ -834,14 +896,17 @@ async function addHolidays(items) {
 document.getElementById('addHolBtn').addEventListener('click', async () => {
   const date = document.getElementById('holDate').value;
   if (!date) { toast('Date chuniye'); return; }
-  await addHolidays([{ date, name: document.getElementById('holName').value.trim() }]);
-  document.getElementById('holDate').value = ''; document.getElementById('holName').value = '';
+  const urlIcon = document.getElementById('holIconUrl').value.trim();
+  const icon = urlIcon ? (isHttpUrl(urlIcon) ? urlIcon : '') : selectedHolIcon;
+  if (urlIcon && !icon) { toast('Icon URL http(s):// se shuru hona chahiye'); return; }
+  await addHolidays([{ date, name: document.getElementById('holName').value.trim(), color: selectedHolColor, icon }]);
+  document.getElementById('holDate').value = ''; document.getElementById('holName').value = ''; document.getElementById('holIconUrl').value = '';
 });
 document.getElementById('addHolBulkBtn').addEventListener('click', async () => {
   const items = [];
   document.getElementById('holBulk').value.split('\n').forEach(line => {
     const m = line.trim().match(/^(\d{4}-\d{2}-\d{2})\s*(.*)$/);
-    if (m) items.push({ date: m[1], name: m[2].trim().slice(0, 60) });
+    if (m) items.push({ date: m[1], name: m[2].trim().slice(0, 60), color: '', icon: '🎉' });
   });
   await addHolidays(items);
   document.getElementById('holBulk').value = '';
