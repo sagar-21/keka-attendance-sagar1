@@ -255,6 +255,11 @@
         <button type="button" class="hol-color-opt" data-color="#047a5c" style="background:#047a5c;">Green</button>
         <button type="button" class="hol-color-opt" data-color="#0e6684" style="background:#0e6684;">Blue</button>
         <button type="button" class="hol-color-opt" data-color="#6d35a8" style="background:#6d35a8;">Purple</button>
+        <button type="button" class="hol-color-opt" data-color="tiranga" style="background:linear-gradient(to bottom, #FF9933 0% 33.33%, #FFFFFF 33.33% 66.66%, #138808 66.66% 100%); color:#333;">🇮🇳 Tiranga</button>
+        <label id="holColorCustomLbl" class="hol-color-custom" title="Apna koi bhi color chuno" style="display:inline-flex; align-items:center; justify-content:center; width:40px; height:34px; border-radius:10px; border:2px solid var(--stroke); cursor:pointer; position:relative; overflow:hidden; background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red); font-size:15px;">
+          🎨
+          <input type="color" id="holColorCustom" value="#9c6b0e" style="position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border:none; padding:0;">
+        </label>
       </div>
     </div>
     <div class="field">
@@ -826,7 +831,13 @@ document.querySelectorAll('.hol-color-opt').forEach(btn => {
     document.querySelectorAll('.hol-color-opt').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     selectedHolColor = btn.dataset.color || '';
+    document.getElementById('holColorCustomLbl').style.borderColor = 'var(--stroke)';
   });
+});
+document.getElementById('holColorCustom').addEventListener('input', (e) => {
+  document.querySelectorAll('.hol-color-opt').forEach(b => b.classList.remove('active'));
+  selectedHolColor = e.target.value;
+  document.getElementById('holColorCustomLbl').style.borderColor = 'var(--accent)';
 });
 document.querySelectorAll('.hol-icon-opt').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -854,7 +865,9 @@ function renderHolList(list) {
     } else {
       const sw = document.createElement('span');
       sw.className = 'hol-swatch';
-      sw.style.background = h.color || 'var(--stroke-hi)';
+      sw.style.background = h.color === 'tiranga'
+        ? 'linear-gradient(to bottom, #FF9933 0% 33.33%, #FFFFFF 33.33% 66.66%, #138808 66.66% 100%)'
+        : (h.color || 'var(--stroke-hi)');
       txt.appendChild(sw);
       if (h.icon) txt.appendChild(document.createTextNode(h.icon + ' '));
     }
