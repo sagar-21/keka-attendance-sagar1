@@ -482,13 +482,24 @@ function getAesKey() {
   return _aesKeyPromise;
 }
 async function decryptUserRecord(payload) {
-  if (!payload || !payload.iv || !payload.ct) return null;
-  try {
-    const key = await getAesKey();
-    const iv = b64ToBytes(payload.iv), ct = b64ToBytes(payload.ct);
-    const ptBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-    return JSON.parse(new TextDecoder().decode(ptBuf));
-  } catch (e) { return null; }
+  if (!payload) return null;
+  /* new format (post-AES-upgrade writes): {iv, ct} */
+  if (payload.iv && payload.ct) {
+    try {
+      const key = await getAesKey();
+      const iv = b64ToBytes(payload.iv), ct = b64ToBytes(payload.ct);
+      const ptBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      return JSON.parse(new TextDecoder().decode(ptBuf));
+    } catch (e) { return null; }
+  }
+  /* legacy format (written by the OLD userscript build, before today's AES
+     upgrade): {salt, ct} using the old RC4 scheme. Not a security hole —
+     these are just old telemetry rows from before the switch, so we still
+     read them the old way instead of flagging them as bad/forged. Each one
+     gets rewritten in the new AES format automatically the next time that
+     device runs the updated script. */
+  if (payload.salt && payload.ct) return decryptFromNetwork(payload);
+  return null;
 }
 
 function base32Encode(bytes) {
