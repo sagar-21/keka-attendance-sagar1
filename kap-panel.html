@@ -423,7 +423,17 @@ function toast(msg) {
 /* ── TOTP (RFC 6238) — same tech as Google Authenticator, fully offline ── */
 /* ── RC4 encryption for kapConfig/kapNotices — keeps the raw network
    payload unreadable to anyone inspecting the browser's Network tab.
-   Must match the exact same algorithm + secret used in the userscript. */
+   Must match the exact same algorithm + secret used in the userscript.
+   IMPORTANT: this exact scheme must stay as-is for these two documents —
+   the ORIGINAL dashboard script (the part of the userscript we never
+   touch) independently reads + decrypts kapConfig/kapNotices with its
+   own built-in copy of this same RC4 code, for its auto-update-banner
+   and notices features. Changing the cipher here would silently break
+   those for everyone, since that part of the script can't be updated
+   the way this admin panel or the patch layer can. kapUsers (telemetry)
+   is a separate document only this panel and the patch layer ever
+   touch, so THAT one uses the newer, stronger AES-256-GCM scheme —
+   see decryptUserRecord() further below. */
 const REMOTE_SECRET = 'Kk4pT-9xQ2vR7mZs-Sagar-Panel-Secret-2026';
 function rc4(keyBytes, dataBytes) {
   const S = new Uint8Array(256);
@@ -435,7 +445,7 @@ function rc4(keyBytes, dataBytes) {
   for (let k = 0; k < dataBytes.length; k++) { a = (a + 1) & 255; b = (b + S[a]) & 255; const t = S[a]; S[a] = S[b]; S[b] = t; out[k] = dataBytes[k] ^ S[(S[a] + S[b]) & 255]; }
   return out;
 }
-function bytesToB64(bytes) { let bin = ''; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]); return btoa(bin); }
+function bytesToB64(bytes) { let bin = ''; const arr = new Uint8Array(bytes); for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]); return btoa(bin); }
 function b64ToBytes(b64) { const bin = atob(b64); const arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i); return arr; }
 function randomSalt(len = 16) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -455,6 +465,29 @@ function decryptFromNetwork(payload) {
     const keyBytes = new TextEncoder().encode(REMOTE_SECRET + payload.salt);
     const ptBytes = rc4(keyBytes, b64ToBytes(payload.ct));
     return JSON.parse(new TextDecoder().decode(ptBytes));
+  } catch (e) { return null; }
+}
+
+/* ── AES-256-GCM — kapUsers (telemetry) only ──
+   Authenticated encryption: a tampered/forged ciphertext fails to decrypt
+   at all rather than silently turning into garbage. Key is derived from
+   REMOTE_SECRET via SHA-256; a fresh random 12-byte IV is used every
+   time. This must exactly match encryptUser() in the userscript — that's
+   the only other thing that ever writes to kapUsers. */
+let _aesKeyPromise = null;
+function getAesKey() {
+  if (_aesKeyPromise) return _aesKeyPromise;
+  _aesKeyPromise = crypto.subtle.digest('SHA-256', new TextEncoder().encode(REMOTE_SECRET))
+    .then(raw => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']));
+  return _aesKeyPromise;
+}
+async function decryptUserRecord(payload) {
+  if (!payload || !payload.iv || !payload.ct) return null;
+  try {
+    const key = await getAesKey();
+    const iv = b64ToBytes(payload.iv), ct = b64ToBytes(payload.ct);
+    const ptBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return JSON.parse(new TextDecoder().decode(ptBuf));
   } catch (e) { return null; }
 }
 
@@ -799,8 +832,8 @@ document.querySelectorAll('.chip').forEach(btn => {
 });
 
 function loadTarget() {
-  db.ref('kapConfig').once('value').then(snap => {
-    const cfg = decryptFromNetwork(snap.val());
+  db.ref('kapConfig').once('value').then(async snap => {
+    const cfg = await decryptFromNetwork(snap.val());
     if (cfg && typeof cfg.todayTargetMin === 'number') {
       document.getElementById('th').value = Math.floor(cfg.todayTargetMin / 60);
       document.getElementById('tm').value = cfg.todayTargetMin % 60;
@@ -834,18 +867,19 @@ async function loadUsers() {
   const blockedSet = new Set((Array.isArray(cfg.blockedNames) ? cfg.blockedNames : []).map(s => String(s).toLowerCase()));
   const all = snap.val() || {};
   const byName = {}; let bad = 0;
-  Object.keys(all).forEach(id => {
-    const r = decryptFromNetwork(all[id]);
-    if (!r || typeof r.n !== 'string') { bad++; return; }
+  for (const id of Object.keys(all)) {
+    const r = await decryptUserRecord(all[id]);
+    if (!r || typeof r.n !== 'string') { bad++; continue; }
     const k = r.n.trim().toLowerCase();
-    const g = byName[k] || (byName[k] = { key: k, name: r.n, runs: 0, first: Infinity, last: 0, v: {}, devices: 0, tamper: false });
+    const g = byName[k] || (byName[k] = { key: k, name: r.n, runs: 0, first: Infinity, last: 0, v: {}, devices: 0, tamper: false, uids: [] });
     g.runs += Number(r.cnt) || 0; g.devices++;
     g.first = Math.min(g.first, Number(r.first) || Infinity);
     g.last = Math.max(g.last, Number(r.last) || 0);
     g.v[r.v || '?'] = 1;
     if (r.tamper === true) g.tamper = true;
+    g.uids.push(id); /* this record's Firebase key IS the device's uid */
     if (r.n.trim().toLowerCase() === k) g.name = r.n; /* keep a real display name */
-  });
+  }
   Object.values(byName).forEach(g => { g.blocked = blockedSet.has(g.key); });
   allUserRows = Object.values(byName).sort((a, b) => b.last - a.last); /* recent on top */
   usersBadCount = bad;
@@ -892,7 +926,7 @@ function renderUsersPage() {
     const btn = document.createElement('button');
     btn.className = 'user-block-btn ' + (g.blocked ? 'secondary' : 'danger');
     btn.textContent = g.blocked ? '✅ Unblock' : '🚫 Block';
-    btn.addEventListener('click', () => setUserBlocked(g.name, !g.blocked));
+    btn.addEventListener('click', () => setUserBlocked(g.name, !g.blocked, g.uids));
 
     row.appendChild(main); row.appendChild(btn);
     el.appendChild(row);
@@ -916,19 +950,30 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-async function setUserBlocked(name, blocked) {
+async function setUserBlocked(name, blocked, uids) {
   const ok = await askTotp(blocked ? 'Enter your 2FA code to BLOCK this user.' : 'Enter your 2FA code to unblock this user.');
   if (!ok) return;
   const cfg = await readCfg();
   const list = Array.isArray(cfg.blockedNames) ? cfg.blockedNames.slice() : [];
+  const uidList = Array.isArray(cfg.blockedUids) ? cfg.blockedUids.slice() : [];
   const k = name.trim().toLowerCase();
   const idx = list.indexOf(k);
   if (blocked && idx === -1) list.push(k);
   if (!blocked && idx !== -1) list.splice(idx, 1);
+  /* also block/unblock every device (uid) we've ever seen this name use —
+     belt-and-suspenders: the name match alone already stops them, but a
+     known device id is tied to that specific browser, not to whatever
+     name happens to be showing on the page */
+  (uids || []).forEach(u => {
+    const i = uidList.indexOf(u);
+    if (blocked && i === -1) uidList.push(u);
+    if (!blocked && i !== -1) uidList.splice(i, 1);
+  });
   cfg.blockedNames = list;
+  cfg.blockedUids = uidList;
   cfg.updatedAt = Date.now();
   try {
-    await db.ref('kapConfig').set(encryptForNetwork(cfg));
+    await db.ref('kapConfig').set(await encryptForNetwork(cfg));
     toast(blocked ? '🚫 Blocked — live within ~30s' : '✅ Unblocked — live within ~30s');
     loadUsers();
   } catch (err) { toast('Failed: ' + err.message); }
@@ -999,7 +1044,7 @@ function renderHolList(list) {
       const cfg = await readCfg();
       cfg.holidays = (cfg.holidays || []).filter(x => x.date !== h.date);
       cfg.updatedAt = Date.now();
-      await db.ref('kapConfig').set(encryptForNetwork(cfg));
+      await db.ref('kapConfig').set(await encryptForNetwork(cfg));
       renderHolList(cfg.holidays);
       toast('Holiday removed — live within ~30s');
     });
@@ -1018,7 +1063,7 @@ async function addHolidays(items) {
   cfg.holidays = Object.keys(map).sort().map(k => map[k]);
   cfg.updatedAt = Date.now();
   try {
-    await db.ref('kapConfig').set(encryptForNetwork(cfg));
+    await db.ref('kapConfig').set(await encryptForNetwork(cfg));
     renderHolList(cfg.holidays);
     toast(items.length + ' holiday(s) saved (encrypted) — live within ~30s');
   } catch (err) { toast('Failed: ' + err.message); }
@@ -1045,7 +1090,7 @@ document.getElementById('addHolBulkBtn').addEventListener('click', async () => {
 /* ── WFH date changes (stored inside the encrypted kapConfig blob as wfhOverrides) ── */
 async function readCfg() {
   const snap = await db.ref('kapConfig').once('value');
-  return decryptFromNetwork(snap.val()) || {};
+  return (await decryptFromNetwork(snap.val())) || {};
 }
 function fmtYmd(s) {
   const p = s.split('-');
@@ -1074,7 +1119,7 @@ function renderWfhList(list) {
       const cfg = await readCfg();
       cfg.wfhOverrides = (cfg.wfhOverrides || []).filter(x => !(x.from === o.from && x.to === o.to));
       cfg.updatedAt = Date.now();
-      await db.ref('kapConfig').set(encryptForNetwork(cfg));
+      await db.ref('kapConfig').set(await encryptForNetwork(cfg));
       renderWfhList(cfg.wfhOverrides);
       toast('WFH date change removed — live within ~30s');
     });
@@ -1096,7 +1141,7 @@ document.getElementById('addWfhBtn').addEventListener('click', async () => {
   cfg.wfhOverrides = list;
   cfg.updatedAt = Date.now();
   try {
-    await db.ref('kapConfig').set(encryptForNetwork(cfg));
+    await db.ref('kapConfig').set(await encryptForNetwork(cfg));
     renderWfhList(list);
     document.getElementById('wfhFrom').value = ''; document.getElementById('wfhTo').value = ''; document.getElementById('wfhReason').value = '';
     toast('WFH date change saved (encrypted) — live within ~30s');
@@ -1114,7 +1159,7 @@ document.getElementById('saveTargetBtn').addEventListener('click', async () => {
   const payload = Object.assign({}, existing, { todayTargetMin: h * 60 + m, updatedAt: Date.now() });
   if (version) payload.latestVersion = version;
   if (hash) payload.expectedHash = hash;
-  const encrypted = encryptForNetwork(payload);
+  const encrypted = await encryptForNetwork(payload);
   db.ref('kapConfig').set(encrypted).then(() => {
     toast('Target published (encrypted) — live for everyone within ~30s');
     document.getElementById('statusMsg').textContent = 'Target saved ✓ (encrypted on the wire)';
